@@ -117,8 +117,10 @@ Full interactive docs at `http://localhost:8001/docs` (Swagger UI).
 | `POST` | `/enroll` | Register a new person | `embedding_saved` |
 | `POST` | `/reload` | Hot-reload `photos/` → embeddings | `loaded`, `reload_time_ms` |
 | `DELETE` | `/remove/{name}` | Delete a user | `embeddings_saved` |
-| `GET` | `/list` | List enrolled users | `users`, `count` |
+| `GET` | `/list` | List enrolled users | `users`, `count`, `model_tag`, `namespaces` |
 | `POST` | `/detect_and_embed` | Debug: raw faces + embeddings | `faces[].bbox`, `faces[].embedding` |
+| `POST` | `/match` | Match a client-supplied embedding | `name`, `score`, `threshold`, `candidates` |
+| `POST` | `/enroll_embedding` | Enroll from embeddings (no image) | `name`, `samples`, `total_users` |
 
 **Quick examples:**
 
@@ -142,6 +144,63 @@ curl -X POST http://localhost:8001/enroll \
   -d '{"name":"alice","image_base64":"'$(base64 -w0 alice.jpg)'"}'
 ```
 
+### Embedding-only clients: `/match` and `/enroll_embedding`
+
+Devices that run detection and ArcFace on-chip (a Himax WE2 firmware bridged
+through an ESP32/SBC, for example) never upload images. They send the embedding
+and let this service own the gallery.
+
+Embeddings are not comparable across models — an ArcFace template from the
+Hailo build scored against a WE2 template gives cosine ≈ 0. The gallery is
+therefore split into **namespaces, one per `model_tag`**, each persisted as
+`data/gallery/<model_tag>.json` (`:`, `+`, `@` replaced by `_`):
+
+```json
+{"_meta": {"format": 2, "model_tag": "we2:scrfd500m+mbf128@qat-distill-v2",
+           "dim": 128, "threshold": 0.30, "updated": "2026-09-05T00:00:00+00:00"},
+ "users": {"alice": {"emb": [/* dim floats */], "n": 3, "ts": "..."}}}
+```
+
+Namespaces are declared up front via `GALLERY_NAMESPACES` (see
+[Configuration](#configuration)) — an unregistered `model_tag` returns `400`
+rather than silently creating an empty gallery. The running backend's own
+`model_tag` (dim 512, `SIMILARITY_THRESHOLD`) is always registered, and it is
+the namespace `/recognize`, `/enroll`, `/reload`, `/remove` and `/list` use.
+
+`POST /enroll_embedding` — each sample is L2-normalized, averaged, then
+re-normalized into one template per person:
+
+```bash
+curl -X POST http://localhost:8001/enroll_embedding \
+  -H 'Content-Type: application/json' \
+  -d '{"model_tag":"we2:scrfd500m+mbf128@qat-distill-v2",
+       "name":"alice",
+       "embeddings":[[0.01,0.02,"..."],[0.03,0.01,"..."]]}'
+# -> {"name":"alice","model_tag":"we2:...","samples":2,"total_users":1}
+```
+
+`POST /match` — cosine scan of one namespace. `score` is the best cosine even
+when it falls below `threshold`, so near-misses can be logged. `embedding_b64`
+takes base64 of float32 little-endian bytes, the same encoding `/infer` emits:
+
+```bash
+curl -X POST http://localhost:8001/match \
+  -H 'Content-Type: application/json' \
+  -d '{"model_tag":"we2:scrfd500m+mbf128@qat-distill-v2",
+       "embedding":[0.01,0.02,"..."], "top_k":3}'
+# -> {"name":"alice","score":0.62,"threshold":0.30,
+#     "model_tag":"we2:...","candidates":[{"name":"alice","score":0.62}, ...]}
+```
+
+Both endpoints return `400` for an unregistered `model_tag`, a wrong embedding
+dimensionality, or an embedding containing NaN/Inf or all zeros. Both are
+covered by `FACE_API_TOKEN` when auth is enabled.
+
+**Migration from the old flat store:** if `data/embeddings.json` (v1 format,
+`{name: [512 floats], "_metadata": {...}}`) exists on startup and the running
+backend has no v2 file yet, it is converted into that backend's namespace and
+the old file is renamed to `embeddings.json.migrated`.
+
 ## Configuration
 
 All configuration is via environment variables. See `src/config.py` for details.
@@ -151,7 +210,12 @@ All configuration is via environment variables. See `src/config.py` for details.
 ```bash
 # Folders
 export PHOTOS_FOLDER=./photos
-export EMBEDDINGS_JSON=./data/embeddings.json
+export EMBEDDINGS_JSON=./data/embeddings.json   # legacy v1 file, migrated on startup
+export GALLERY_DIR=./data/gallery               # one v2 JSON per model_tag
+
+# Extra gallery namespaces for embedding-only clients (JSON object).
+# The running backend's own model_tag is always registered on top of this.
+export GALLERY_NAMESPACES='{"we2:scrfd500m+mbf128@qat-distill-v2":{"dim":128,"threshold":0.30}}'
 
 # Recognition settings
 export SIMILARITY_THRESHOLD=0.5  # 0-1, higher = stricter matching
