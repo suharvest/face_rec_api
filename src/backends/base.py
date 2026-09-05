@@ -108,7 +108,7 @@ class FaceBackend(ABC):
     @property
     @abstractmethod
     def model_tag(self) -> str:
-        """Identifier such as ``hailo:scrfd10g+arcface_mbf_v1``."""
+        """Identifier such as ``hailo:scrfd10g+arcface_mbf_v2``."""
 
     @property
     @abstractmethod

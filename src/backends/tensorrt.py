@@ -449,7 +449,7 @@ class TensorRTBackend(FaceBackend):
     """NVIDIA Jetson TensorRT implementation of :class:`FaceBackend`."""
 
     BACKEND_NAME = "jetson"
-    MODEL_TAG = "jetson:scrfd10g+arcface_mbf_v1"
+    MODEL_TAG = "jetson:scrfd10g+arcface_mbf_v2"
 
     def __init__(self) -> None:
         if not _TRT_AVAILABLE:

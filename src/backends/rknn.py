@@ -151,7 +151,7 @@ class RKNNBackend(FaceBackend):
     """Rockchip RK3576 / RK3588 NPU implementation of :class:`FaceBackend`."""
 
     BACKEND_NAME = "rknn"
-    MODEL_TAG = "rknn:scrfd10g+arcface_mbf_v1"
+    MODEL_TAG = "rknn:scrfd10g+arcface_mbf_v2"
 
     def __init__(self) -> None:
         if not _RKNN_AVAILABLE:

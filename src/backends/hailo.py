@@ -176,7 +176,7 @@ class HailoBackend(FaceBackend):
     """Hailo-8 implementation of :class:`FaceBackend`."""
 
     BACKEND_NAME = "hailo"
-    MODEL_TAG = "hailo:scrfd10g+arcface_mbf_v1"
+    MODEL_TAG = "hailo:scrfd10g+arcface_mbf_v2"
 
     def __init__(self) -> None:
         if not _HAILO_AVAILABLE:

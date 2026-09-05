@@ -37,9 +37,9 @@ FACE_RECOGNITION_MODEL = os.getenv(
 
 # Model tag (overridable). Backends also expose their own default tag.
 _DEFAULT_MODEL_TAGS = {
-    "hailo": "hailo:scrfd10g+arcface_mbf_v1",
-    "jetson": "jetson:scrfd10g+arcface_mbf_v1",
-    "rknn": "rknn:scrfd10g+arcface_mbf_v1",
+    "hailo": "hailo:scrfd10g+arcface_mbf_v2",
+    "jetson": "jetson:scrfd10g+arcface_mbf_v2",
+    "rknn": "rknn:scrfd10g+arcface_mbf_v2",
 }
 MODEL_TAG = os.getenv("MODEL_TAG", _DEFAULT_MODEL_TAGS.get(FACE_BACKEND, "unknown"))
 
