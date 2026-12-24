@@ -33,6 +33,7 @@ import numpy as np
 
 from .base import FaceBackend, FaceBackendError
 
+import config
 import liveness as liveness_util
 
 logger = logging.getLogger(__name__)
@@ -526,7 +527,7 @@ class TensorRTBackend(FaceBackend):
         except Exception as exc:  # noqa: BLE001
             logger.warning("TensorRTBackend warmup failed: %s", exc)
 
-        logger.info("TensorRTBackend ready (model_tag=%s)", self.MODEL_TAG)
+        logger.info("TensorRTBackend ready (model_tag=%s)", self.model_tag)
 
     def close(self) -> None:
         if self._closed:
@@ -548,7 +549,7 @@ class TensorRTBackend(FaceBackend):
 
     @property
     def model_tag(self) -> str:
-        return self.MODEL_TAG
+        return config.MODEL_TAG or self.MODEL_TAG
 
     @property
     def liveness_loaded(self) -> bool:

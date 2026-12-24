@@ -275,6 +275,7 @@ async def startup_event():
             default_dim=512,
             default_threshold=config.SIMILARITY_THRESHOLD,
             namespaces=config.GALLERY_NAMESPACES,
+            migrate_legacy_file=config.MIGRATE_LEGACY_EMBEDDINGS,
         )
         counts = vector_store.load_all()
         for tag, n in sorted(counts.items()):

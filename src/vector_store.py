@@ -332,7 +332,9 @@ class VectorStore:
         default_dim: int = DEFAULT_DIM,
         default_threshold: float = DEFAULT_THRESHOLD,
         namespaces: Optional[Dict[str, dict]] = None,
+        migrate_legacy_file: bool = True,
     ) -> None:
+        self.migrate_legacy_file = migrate_legacy_file
         self.json_path = Path(json_path)
         self.gallery_dir = (
             Path(gallery_dir) if gallery_dir
@@ -408,6 +410,11 @@ class VectorStore:
         legacy = self.json_path
         ns = self.default
         if not legacy.exists():
+            return False
+        if not self.migrate_legacy_file:
+            logger.warning(
+                "%s was written by an earlier version with a different model and is "
+                "not loaded; enroll these people again", legacy)
             return False
         if ns.path.exists():
             logger.info(

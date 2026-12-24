@@ -617,6 +617,27 @@ is expected to be ~30-40 % faster.
 Same command; optionally add `-e RKNN_CORE_MASK=0_1_2` to use all three cores
 (default `AUTO` already picks the right core layout per SoC).
 
+### Door-access variant for Jetson (`Dockerfile.jetson-usa`)
+
+Serves the same models under the same `model_tag` as the Rockchip variant below
+(`insightface:scrfd500m+mbf512@onnx-fp32`), so one signed face library works on
+both. No weights are in the image. Put these files on the host and mount the
+directory at `/models`; TensorRT engines are built from them on first start:
+
+| File under `/models/onnx/` | Source |
+|---|---|
+| `scrfd_500m.onnx` | `det_500m.onnx` from InsightFace [`buffalo_s`](https://github.com/deepinsight/insightface/releases/tag/v0.7) |
+| `arcface_mobilefacenet.onnx` | `w600k_mbf.onnx` from the same bundle |
+| `liveness_minifasnet.onnx` | `tools/export_liveness_onnx.py` |
+
+The entrypoint compares the first two with the SHA-256 the tag stands for and
+refuses to start on a mismatch. To run other weights, set your own `MODEL_TAG`.
+
+**Upgrading from 0.1.1 or earlier:** those images used SCRFD-10G and reported
+`jetson:scrfd10g+arcface_mbf_v1`. Add `scrfd_500m.onnx` before starting the new
+image, and enroll everyone again. Old templates are left on disk but not loaded
+(`MIGRATE_LEGACY_EMBEDDINGS=false` in this image).
+
 ### Door-access variant (`Dockerfile.rknn-usa`)
 
 Source of the published image

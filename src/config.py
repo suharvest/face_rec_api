@@ -47,6 +47,11 @@ MODEL_TAG = os.getenv("MODEL_TAG", _DEFAULT_MODEL_TAGS.get(FACE_BACKEND, "unknow
 # One JSON file per model_tag under GALLERY_DIR. Embeddings from different
 # models are not comparable, so namespaces never mix.
 GALLERY_DIR = os.getenv("GALLERY_DIR", str(BASE_DIR / "data" / "gallery"))
+# A v1 embeddings.json does not say which model produced it; it is assumed to be
+# the running one. Turn this off where the running model differs from the one
+# earlier versions used, so old templates are not relabelled with the new tag.
+MIGRATE_LEGACY_EMBEDDINGS = os.getenv(
+    "MIGRATE_LEGACY_EMBEDDINGS", "true").lower() in ("true", "1", "t")
 
 # Extra namespaces for clients that only produce embeddings (e.g. a Himax WE2
 # firmware bridged through an ESP32/SBC). JSON object:
