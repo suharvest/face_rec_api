@@ -37,10 +37,10 @@ fi
 echo "Activating virtual environment..."
 source .venv/bin/activate
 
-# Check if embeddings.json exists
-if [ ! -f "data/embeddings.json" ]; then
+# Check that a gallery (or a legacy embeddings.json to migrate) exists
+if [ ! -f "data/embeddings.json" ] && ! ls "${GALLERY_DIR:-data/gallery}"/*.json >/dev/null 2>&1; then
     echo ""
-    echo "[WARN] No embeddings.json found!"
+    echo "[WARN] No face gallery found!"
     echo ""
     echo "Please run batch processing first:"
     echo "  python scripts/batch_process.py"
@@ -73,7 +73,7 @@ echo "  Models dir:          $MODELS_DIR"
 echo "  Detector model:      $DET_MODEL"
 echo "  Embedder model:      $EMB_MODEL"
 echo "  Photos folder:       ${PHOTOS_FOLDER:-./photos}"
-echo "  Embeddings file:     ${EMBEDDINGS_JSON:-./data/embeddings.json}"
+echo "  Gallery directory:   ${GALLERY_DIR:-./data/gallery}"
 echo "  Similarity threshold: ${SIMILARITY_THRESHOLD:-0.4}"
 echo "  Host: ${HOST:-0.0.0.0}"
 echo "  Port: ${PORT:-8001}"

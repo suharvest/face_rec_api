@@ -3,11 +3,11 @@
 Batch Process Photos - CLI tool for processing photos folder
 
 This script can be run independently of the API service to process
-all photos in the photos folder and generate embeddings.json.
+all photos in the photos folder and generate the face gallery.
 
 Usage:
     python scripts/batch_process.py
-    python scripts/batch_process.py --photos ./photos --output ./data/embeddings.json
+    python scripts/batch_process.py --photos ./photos --output ./data/gallery
 """
 import argparse
 import logging
@@ -43,8 +43,8 @@ def main():
     parser.add_argument(
         "--output",
         type=str,
-        default=config.EMBEDDINGS_JSON,
-        help=f"Path to output JSON file (default: {config.EMBEDDINGS_JSON})"
+        default=config.GALLERY_DIR,
+        help=f"Gallery directory, one JSON per model_tag (default: {config.GALLERY_DIR})"
     )
     parser.add_argument(
         "--strategy",
@@ -66,7 +66,7 @@ def main():
     logger.info("Face Recognition Batch Processor")
     logger.info("=" * 60)
     logger.info(f"Photos folder: {args.photos}")
-    logger.info(f"Output file: {args.output}")
+    logger.info(f"Output directory: {args.output}")
     logger.info(f"Multiple faces strategy: {args.strategy}")
     logger.info(f"Detection threshold: {args.threshold}")
     logger.info("=" * 60)
@@ -82,8 +82,12 @@ def main():
 
         # 2. Initialize Vector Store
         logger.info("Step 2/3: Initializing vector store...")
-        vector_store = VectorStore(args.output)
-        logger.info(f"✓ Vector store initialized (output: {args.output})")
+        vector_store = VectorStore(
+            config.EMBEDDINGS_JSON,
+            gallery_dir=args.output,
+            default_model_tag=pipeline.backend.model_tag,
+        )
+        logger.info(f"✓ Vector store initialized (output: {vector_store.default.path})")
 
         # 3. Process photos
         logger.info("Step 3/3: Processing photos...")
@@ -116,13 +120,13 @@ def main():
                 logger.warning(f"  ... and {len(result['failed']) - 10} more")
 
         # Save to JSON
-        logger.info(f"Saving embeddings to {args.output}...")
+        logger.info(f"Saving embeddings to {vector_store.default.path}...")
         saved = vector_store.save_to_json()
 
         if saved:
             logger.info(f"✓ Embeddings saved successfully")
             logger.info(f"  Users: {len(vector_store.vectors)}")
-            logger.info(f"  File: {args.output}")
+            logger.info(f"  File: {vector_store.default.path}")
         else:
             logger.error("Failed to save embeddings!")
             return 1
