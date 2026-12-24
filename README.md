@@ -66,7 +66,7 @@ source .venv/bin/activate
 uv run scripts/batch_process.py
 ```
 
-This creates `data/embeddings.json` with face embeddings for all photos.
+This creates `data/gallery/<model_tag>.json` with face embeddings for all photos.
 
 ### 3. Start API Service
 
@@ -80,7 +80,7 @@ PYTHONPATH=src python src/app.py
 
 The service will:
 - Load Hailo models (2-3s)
-- Load `embeddings.json` into memory
+- Load the face gallery (`data/gallery/`) into memory
 - Start API server on `http://localhost:8001`
 
 ### 4. Recognize Faces
@@ -196,10 +196,20 @@ Both endpoints return `400` for an unregistered `model_tag`, a wrong embedding
 dimensionality, or an embedding containing NaN/Inf or all zeros. Both are
 covered by `FACE_API_TOKEN` when auth is enabled.
 
-**Migration from the old flat store:** if `data/embeddings.json` (v1 format,
+**Upgrading an existing gallery:** if `data/embeddings.json` (v1 format,
 `{name: [512 floats], "_metadata": {...}}`) exists on startup and the running
 backend has no v2 file yet, it is converted into that backend's namespace and
 the old file is renamed to `embeddings.json.migrated`.
+
+The names survive, but the vectors do not match any more: the SCRFD anchor fix
+that came with `arcface_mbf_v2` changes face alignment, so templates enrolled by
+an earlier version score low against new captures. **Re-enroll everyone after the
+upgrade** (`POST /reload` re-processes `photos/`, or call `/enroll` again).
+Clients that store embeddings returned by `/infer` have to refresh them too.
+
+In containers, keep `GALLERY_DIR` on the `/data` mount. The images built from
+`Dockerfile.jetson`, `Dockerfile.jetson-usa`, `Dockerfile.hailo` and
+`Dockerfile.rknn` set it to `/data/gallery`.
 
 ## Configuration
 
@@ -300,7 +310,7 @@ python scripts/batch_process.py
          │ [Batch Process or /reload]
          ▼
 ┌──────────────────┐
-│ embeddings.json  │  Persistent storage
+│ data/gallery/    │  Persistent storage
 │ {                │
 │   "john": [...], │
 │   "jane": [...]  │
@@ -605,6 +615,43 @@ is expected to be ~30-40 % faster.
 Same command; optionally add `-e RKNN_CORE_MASK=0_1_2` to use all three cores
 (default `AUTO` already picks the right core layout per SoC).
 
+### Door-access variant (`Dockerfile.rknn-usa`)
+
+Source of the published image
+`sensecraft-missionpack.seeed.cn/solution/usa-face-rec-rknn:0.1.0` (linux/arm64),
+for RK3576 and RK3588. It differs from `Dockerfile.rknn` in three ways: port 8080,
+no weights and no `rknn-toolkit-lite2` in the image, and liveness enabled.
+
+```bash
+docker build -t usa-face-rec-rknn:local -f Dockerfile.rknn-usa .
+
+docker run -d --name face-rec \
+    --privileged \
+    -v /usr/lib/librknnrt.so:/usr/lib/librknnrt.so:ro \
+    -v /proc/device-tree/compatible:/proc/device-tree/compatible:ro \
+    -v $(pwd)/rknnsite:/rknnsite:ro \
+    -v $(pwd)/models/rknn:/models:ro \
+    -v $(pwd)/photos:/photos \
+    -v $(pwd)/data:/data \
+    -e GALLERY_DIR=/data/gallery \
+    -p 8080:8080 \
+    usa-face-rec-rknn:local
+```
+
+- `rknnsite/` holds the Python 3.11 `rknnlite` package and its dependencies, for
+  example `pip install --target rknnsite --no-deps rknn-toolkit-lite2 psutil ruamel.yaml`.
+- Pass `GALLERY_DIR=/data/gallery` as shown. This image does not set it, and
+  without it enrolled faces are lost when the container is recreated.
+- `/models` needs `scrfd_10g.rknn`, `arcface_mobilefacenet.rknn` and, for
+  anti-spoofing, `liveness_minifasnet.rknn`. These are file names only: set
+  `MODEL_TAG` to describe the models you mounted. The image default is
+  `insightface:scrfd500m+mbf512@onnx-fp32`.
+- `liveness_minifasnet.rknn` takes an 80x80 BGR uint8 NHWC crop (mean 0, std 1)
+  and returns raw logits. `tools/build_rknn.py` does not build it; export the ONNX
+  with `tools/export_liveness_onnx.py` and convert it with `rknn-toolkit2`. Check
+  `liveness_loaded` in the startup log: without the file the service runs with no
+  anti-spoofing.
+
 ### Running Without Docker
 
 ```bash
@@ -624,7 +671,16 @@ with per-backend acceleration via [HailoRT](https://hailo.ai/),
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+The code is MIT — see [LICENSE](LICENSE).
+
+**Model weights are licensed separately.** The pretrained SCRFD and ArcFace
+weights from [InsightFace](https://github.com/deepinsight/insightface#license)
+are released for **non-commercial research use only**, and converted `.onnx`,
+`.engine`, `.rknn` and `.hef` files keep that restriction. For commercial use,
+obtain a licence from InsightFace or use your own models. The MiniFASNet liveness
+model comes from
+[Silent-Face-Anti-Spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing)
+(Apache-2.0). `tools/download_insightface.sh` downloads the InsightFace files.
 
 ## Support
 
