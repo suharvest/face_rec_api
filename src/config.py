@@ -9,14 +9,14 @@ BASE_DIR = Path(__file__).parent.parent
 PHOTOS_FOLDER = os.getenv("PHOTOS_FOLDER", str(BASE_DIR / "photos"))
 EMBEDDINGS_JSON = os.getenv("EMBEDDINGS_JSON", str(BASE_DIR / "data" / "embeddings.json"))
 
-# Backend selection (hailo | jetson | rknn). Default: hailo (P0).
+# Backend selection (hailo | jetson | rknn | onnx). Default: hailo (P0).
 FACE_BACKEND = os.getenv("FACE_BACKEND", "hailo").lower()
 
 # Models live under models/<backend>/ by default.
 MODELS_PATH = os.getenv("MODELS_PATH", str(BASE_DIR / "models" / FACE_BACKEND))
 
 # Per-backend model file conventions
-_BACKEND_EXT = {"hailo": "hef", "jetson": "engine", "rknn": "rknn"}
+_BACKEND_EXT = {"hailo": "hef", "jetson": "engine", "rknn": "rknn", "onnx": "onnx"}
 _EXT = _BACKEND_EXT.get(FACE_BACKEND, "bin")
 
 # Model paths — prefer new env names, fall back to legacy ones for back-compat.
@@ -40,6 +40,7 @@ _DEFAULT_MODEL_TAGS = {
     "hailo": "hailo:scrfd10g+arcface_mbf_v2",
     "jetson": "jetson:scrfd10g+arcface_mbf_v2",
     "rknn": "rknn:scrfd10g+arcface_mbf_v2",
+    "onnx": "onnx:scrfd10g+arcface_mbf_v2",
 }
 MODEL_TAG = os.getenv("MODEL_TAG", _DEFAULT_MODEL_TAGS.get(FACE_BACKEND, "unknown"))
 

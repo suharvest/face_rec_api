@@ -281,14 +281,20 @@ def main(argv=None) -> int:
                     help="exit 0 when required weights are absent instead of "
                          "failing; for entrypoints that must not block a "
                          "container whose models dir is filled in later")
+    ap.add_argument("--check-only", action="store_true",
+                    help="check that the ONNX files are present and match "
+                         "MODEL_TAG, build nothing; for the CPU image, which "
+                         "runs the ONNX files directly")
     args = ap.parse_args(argv)
 
     onnx_dir = args.onnx_dir or os.path.join(args.models_dir, "onnx")
     out_dir = args.out_dir or args.models_dir
     roles = args.only or list(ROLES)
 
+    trt = None
     try:
-        import tensorrt as trt                          # noqa: WPS433
+        if not args.check_only:
+            import tensorrt as trt                      # noqa: WPS433
     except ImportError:
         print("[build_engine] the tensorrt python module is not importable.\n"
               "It is part of JetPack and cannot be pip-installed; the container "
@@ -299,7 +305,7 @@ def main(argv=None) -> int:
               file=sys.stderr)
         return 2
 
-    dev_key = device_key(trt)
+    dev_key = "none (check only)" if args.check_only else device_key(trt)
     print("[build_engine] onnx=%s out=%s device=%s" % (onnx_dir, out_dir, dev_key))
 
     missing_required = []
@@ -325,6 +331,9 @@ def main(argv=None) -> int:
                       role, onnx_path, os.environ["MODEL_TAG"],
                       want["onnx_sha256"], expected_sha[role]), file=sys.stderr)
             return 4
+        if args.check_only:
+            print("[build_engine] %s: %s OK" % (role, onnx_path))
+            continue
         ok, why = cache_is_valid(engine_path, want)
         if ok and not args.force:
             print("[build_engine] %s: up to date (%s)" % (role, engine_path))

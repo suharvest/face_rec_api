@@ -1,5 +1,5 @@
 #!/bin/sh
-# Entrypoint for face-rec-api:*-usa-jetson.
+# Entrypoint for the Jetson and CPU door-access images (Dockerfile.*-usa).
 #
 # Turns the mounted ONNX weights into TensorRT engines before uvicorn binds the
 # port, then execs the server. Two reasons it is here and not left to the
@@ -17,6 +17,8 @@
 #   build (default) — build what is missing/stale, fail if required weights are absent
 #   skip            — try to build, but start anyway when weights are absent
 #                     (the runtime fallback still applies if they appear later)
+#   check           — build nothing, only check that the ONNX files are present and
+#                     match MODEL_TAG (default of the CPU image)
 #   off             — do not build at all; straight to the server
 set -e
 
@@ -29,11 +31,14 @@ case "$BOOTSTRAP" in
     skip)
         python3 /app/scripts/build_engine.py --skip-if-no-onnx
         ;;
+    check)
+        python3 /app/scripts/build_engine.py --check-only
+        ;;
     build)
         python3 /app/scripts/build_engine.py
         ;;
     *)
-        echo "[entrypoint] unknown ENGINE_BOOTSTRAP=$BOOTSTRAP (build|skip|off)" >&2
+        echo "[entrypoint] unknown ENGINE_BOOTSTRAP=$BOOTSTRAP (build|skip|check|off)" >&2
         exit 2
         ;;
 esac

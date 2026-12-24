@@ -29,9 +29,10 @@ def image_env(name):
     return env
 
 
-def test_jetson_and_rk_images_serve_one_tag():
+def test_all_images_serve_one_tag():
     assert image_env("Dockerfile.jetson-usa")["MODEL_TAG"] == TAG
     assert image_env("Dockerfile.rknn-usa")["MODEL_TAG"] == TAG
+    assert image_env("Dockerfile.onnx-usa")["MODEL_TAG"] == TAG
     assert set(build_engine.TAG_ONNX_SHA256[TAG]) == {"detector", "embedder"}
 
 
@@ -69,6 +70,19 @@ def test_other_weights_are_refused_under_the_shared_tag(models, capsys):
     assert run(path) == 4
     assert built == []
     assert "scrfd_500m.onnx is not the file" in capsys.readouterr().err
+
+
+def test_check_only_applies_the_same_rules_without_tensorrt(models, monkeypatch, capsys):
+    path, built = models
+    monkeypatch.setitem(sys.modules, "tensorrt", None)
+    argv = ["--models-dir", str(path), "--check-only"]
+    assert build_engine.main(argv) == 4
+    assert "scrfd_500m.onnx is not the file" in capsys.readouterr().err
+    monkeypatch.setitem(build_engine.TAG_ONNX_SHA256, TAG, {})
+    assert build_engine.main(argv) == 0
+    (path / "onnx" / "scrfd_500m.onnx").unlink()
+    assert build_engine.main(argv) == 3
+    assert built == []
 
 
 def test_matching_weights_build_the_configured_engines(models, monkeypatch):
