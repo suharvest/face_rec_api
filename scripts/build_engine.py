@@ -78,6 +78,24 @@ ROLES = {
                  256, (1, 3, 80, 80)),
 }
 
+#: The service locates each engine through these; the ONNX has the same stem.
+ROLE_ENV = {
+    "detector": "FACE_DETECTION_MODEL",
+    "embedder": "FACE_RECOGNITION_MODEL",
+    "liveness": "FACE_LIVENESS_MODEL",
+}
+
+#: A tag listed here is a promise about the weights: face libraries signed with
+#: it are shared with devices that run exactly these files, so other weights
+#: must not be served under it.
+TAG_ONNX_SHA256 = {
+    "insightface:scrfd500m+mbf512@onnx-fp32": {
+        # det_500m.onnx and w600k_mbf.onnx from InsightFace buffalo_s
+        "detector": "5e4447f50245bbd7966bd6c0fa52938c61474a04ec7def48753668a9d8b4ea3a",
+        "embedder": "9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f",
+    },
+}
+
 #: Roles without which the service cannot answer a single request. Liveness is
 #: optional: ``LIVENESS_ENABLED=false`` is a supported configuration, so a
 #: missing liveness ONNX is a warning, not a failure.
@@ -94,10 +112,9 @@ licence). Fetch them onto the host and mount that directory at /models:
 
   # on the host
   mkdir -p /opt/usa/models/onnx
-  #   ...download scrfd_10g.onnx / arcface_mobilefacenet.onnx into it
-  #   (face_rec_api tools/download_insightface.sh fetches the InsightFace
-  #    buffalo_l bundle: det_10g.onnx -> scrfd_10g.onnx,
-  #    w600k_mbf.onnx -> arcface_mobilefacenet.onnx)
+  #   ...put the missing files listed above into it. Dockerfile.jetson-usa uses
+  #   the InsightFace buffalo_s bundle: det_500m.onnx -> scrfd_500m.onnx,
+  #   w600k_mbf.onnx -> arcface_mobilefacenet.onnx
 
   # then run the container with
   docker run ... -v /opt/usa/models:/models ...
@@ -145,6 +162,16 @@ def device_key(trt) -> str:
         # failure. Losing the whole build over a missing libcudart is worse.
         parts.append("sm=unknown")
     return " ".join(parts)
+
+
+def role_files(role: str) -> tuple[str, str]:
+    """(onnx basename, engine basename), following the service's FACE_*_MODEL."""
+    onnx_name, engine_name = ROLES[role][:2]
+    configured = os.environ.get(ROLE_ENV[role])
+    if configured:
+        engine_name = os.path.basename(configured)
+        onnx_name = os.path.splitext(engine_name)[0] + ".onnx"
+    return onnx_name, engine_name
 
 
 def stamp_for(onnx_path: str, workspace_mb: int, shape, dev_key: str) -> dict:
@@ -276,9 +303,11 @@ def main(argv=None) -> int:
     print("[build_engine] onnx=%s out=%s device=%s" % (onnx_dir, out_dir, dev_key))
 
     missing_required = []
+    expected_sha = TAG_ONNX_SHA256.get(os.environ.get("MODEL_TAG", ""), {})
     built = skipped = 0
     for role in roles:
-        onnx_name, engine_name, workspace_mb, shape = ROLES[role]
+        workspace_mb, shape = ROLES[role][2:]
+        onnx_name, engine_name = role_files(role)
         onnx_path = os.path.join(onnx_dir, onnx_name)
         engine_path = os.path.join(out_dir, engine_name)
         if not os.path.exists(onnx_path):
@@ -289,6 +318,13 @@ def main(argv=None) -> int:
                       "run with LIVENESS_ENABLED=false)" % (role, onnx_path))
             continue
         want = stamp_for(onnx_path, workspace_mb, shape, dev_key)
+        if want["onnx_sha256"] != expected_sha.get(role, want["onnx_sha256"]):
+            print("[build_engine] %s: %s is not the file MODEL_TAG=%s stands for "
+                  "(sha256 %s, expected %s). Mount the right weights, or set a "
+                  "MODEL_TAG of your own." % (
+                      role, onnx_path, os.environ["MODEL_TAG"],
+                      want["onnx_sha256"], expected_sha[role]), file=sys.stderr)
+            return 4
         ok, why = cache_is_valid(engine_path, want)
         if ok and not args.force:
             print("[build_engine] %s: up to date (%s)" % (role, engine_path))

@@ -23,6 +23,12 @@
 #    no curl, and a healthcheck that can never pass keeps access-node blocked
 #    on `condition: service_healthy` forever.
 #
+# 4. Same models as the RK3576/RK3588 image and the console: SCRFD-500M +
+#    MobileFaceNet (w600k_mbf), under the same MODEL_TAG, so one signed face
+#    library works on every host. The entrypoint checks the mounted ONNX files
+#    against that tag. Images up to 0.1.1 used SCRFD-10G; templates from them are
+#    not carried over (MIGRATE_LEGACY_EMBEDDINGS=false) and have to be re-enrolled.
+#
 # CUDA / TensorRT libs and the TRT Python bindings are bind-mounted from the
 # host JetPack install at run time, exactly as in Dockerfile.jetson. Containers
 # must run with `--runtime nvidia`.
@@ -72,6 +78,11 @@ RUN mkdir -p /models/onnx /photos /data
 
 ENV FACE_BACKEND=jetson \
     MODELS_PATH=/models \
+    MODEL_TAG=insightface:scrfd500m+mbf512@onnx-fp32 \
+    FACE_DETECTION_MODEL=/models/scrfd_500m.engine \
+    FACE_RECOGNITION_MODEL=/models/arcface_mobilefacenet.engine \
+    FACE_LIVENESS_MODEL=/models/liveness_minifasnet.engine \
+    MIGRATE_LEGACY_EMBEDDINGS=false \
     PHOTOS_FOLDER=/photos \
     EMBEDDINGS_JSON=/data/embeddings.json \
     GALLERY_DIR=/data/gallery \
