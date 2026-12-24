@@ -201,10 +201,12 @@ covered by `FACE_API_TOKEN` when auth is enabled.
 backend has no v2 file yet, it is converted into that backend's namespace and
 the old file is renamed to `embeddings.json.migrated`.
 
-The names survive, but the vectors do not match any more: the SCRFD anchor fix
-that came with `arcface_mbf_v2` changes face alignment, so templates enrolled by
-an earlier version score low against new captures. **Re-enroll everyone after the
-upgrade** (`POST /reload` re-processes `photos/`, or call `/enroll` again).
+**Re-enroll everyone after the upgrade** (`POST /reload` re-processes `photos/`,
+or call `/enroll` again). The names survive, but the SCRFD anchor fix that came
+with `arcface_mbf_v2` changes face alignment, so templates enrolled by an earlier
+version score lower against new captures. In a small check on two faces, templates
+enrolled from close-up photos scored 0.69-0.87 instead of 0.94-1.00 after
+re-enrolling; templates enrolled from small faces can fall below the threshold.
 Clients that store embeddings returned by `/infer` have to refresh them too.
 
 In containers, keep `GALLERY_DIR` on the `/data` mount. The images built from
