@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10+-blue)](https://www.python.org/)
-![Backends](https://img.shields.io/badge/backends-Hailo%20|%20Jetson%20|%20RKNN-green)
+![Backends](https://img.shields.io/badge/backends-Hailo%20|%20Jetson%20|%20RKNN%20|%20CPU-green)
 
 **One face recognition API. Three edge AI platforms.**
 
@@ -30,7 +30,7 @@ dependencies, and per-backend Docker images under 2 GB.
 
 ## Features
 
-- ⚡ **Multi-backend**: Hailo-8 · TensorRT · RKNN — same API, one config switch
+- ⚡ **Multi-backend**: Hailo-8 · TensorRT · RKNN · ONNX Runtime CPU — same API, one config switch
 - 🚀 **Fast Recognition**: 30–53 ms p50, depending on hardware
 - 📁 **Simple Storage**: JSON-based embedding store, no database required
 - 🔄 **Hot Reload**: Update the face database while the service is running
@@ -210,8 +210,8 @@ re-enrolling; templates enrolled from small faces can fall below the threshold.
 Clients that store embeddings returned by `/infer` have to refresh them too.
 
 In containers, keep `GALLERY_DIR` on the `/data` mount. The images built from
-`Dockerfile.jetson`, `Dockerfile.jetson-usa`, `Dockerfile.hailo` and
-`Dockerfile.rknn` set it to `/data/gallery`.
+`Dockerfile.jetson`, `Dockerfile.jetson-usa`, `Dockerfile.onnx-usa`,
+`Dockerfile.hailo` and `Dockerfile.rknn` set it to `/data/gallery`.
 
 ## Configuration
 
@@ -637,6 +637,47 @@ refuses to start on a mismatch. To run other weights, set your own `MODEL_TAG`.
 `jetson:scrfd10g+arcface_mbf_v1`. Add `scrfd_500m.onnx` before starting the new
 image, and enroll everyone again. Old templates are left on disk but not loaded
 (`MIGRATE_LEGACY_EMBEDDINGS=false` in this image).
+
+### Door-access variant for ordinary servers (`Dockerfile.onnx-usa`)
+
+Runs on the CPU of an x86-64 or ARM64 server, with no accelerator. It serves the
+same ONNX files under the same `model_tag` as the Jetson variant above, so faces
+enrolled through it work with libraries from the other hosts. The API is the same.
+
+```bash
+docker build -t usa-face-rec-cpu:local -f Dockerfile.onnx-usa .
+
+# the three files from the table above
+mkdir -p models/onnx
+
+docker run -d --name face-rec \
+    -v $(pwd)/models:/models:ro \
+    -v $(pwd)/data:/data \
+    -p 8080:8080 \
+    usa-face-rec-cpu:local
+```
+
+- The entrypoint checks the weights against `MODEL_TAG`, as in the Jetson image.
+- `ONNX_THREADS` sets the threads per model (default 2, 0 for all physical cores).
+- Without Docker: `uv sync --extra onnx`, then set `FACE_BACKEND=onnx`,
+  `MODEL_TAG` and the three `FACE_*_MODEL` paths.
+
+`/infer` time for one photo with one face (service time, median of 40 requests),
+and container memory:
+
+| CPU | 1 thread | 2 threads | 4 threads | Memory |
+|---|---|---|---|---|
+| Intel N150 (4 cores) | 77 ms | 54 ms | 46 ms | 130 MB |
+| Intel Core i5-12400F | 36 ms | 28 ms | 31 ms | 149 MB |
+
+On 41 portrait photos, embeddings match the RK3588 service with cosine similarity
+of at least 0.9988 and the Jetson service with at least 0.9986 (29 photos that pass
+liveness on both sides). The liveness verdict differs on 2 of the 41: the model's
+score on those photos crosses the threshold when the face box moves by one pixel.
+
+AVX2 is not required, only slower without it. The amd64 image was run under QEMU
+with CPU models from Core 2 Duo (SSSE3) to Haswell and gave the same embedding on
+each; it was not run on physical CPUs without AVX2.
 
 ### Door-access variant (`Dockerfile.rknn-usa`)
 

@@ -10,7 +10,7 @@ def create_backend(name: str) -> FaceBackend:
     """Instantiate a backend by name.
 
     Args:
-        name: backend identifier (``hailo`` / ``jetson`` / ``rknn``).
+        name: backend identifier (``hailo`` / ``jetson`` / ``rknn`` / ``onnx``).
 
     Raises:
         ValueError: unknown backend name.
@@ -26,4 +26,7 @@ def create_backend(name: str) -> FaceBackend:
     if name == "rknn":
         from .rknn import RKNNBackend
         return RKNNBackend()
+    if name == "onnx":
+        from .onnx import OnnxBackend
+        return OnnxBackend()
     raise ValueError(f"Unknown backend: {name!r}")

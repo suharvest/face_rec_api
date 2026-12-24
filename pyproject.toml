@@ -1,7 +1,7 @@
 [project]
 name = "standalone-face-api"
 version = "1.1.0"
-description = "Standalone face recognition service with pluggable backends (Hailo / Jetson / RKNN)"
+description = "Standalone face recognition service with pluggable backends (Hailo / Jetson / RKNN / ONNX Runtime CPU)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -20,6 +20,7 @@ dependencies = [
 #   uv sync --extra hailo    # Raspberry Pi 5 + Hailo-8
 #   uv sync --extra jetson   # NVIDIA Jetson (P1, not yet implemented)
 #   uv sync --extra rknn     # Rockchip RK3576/RK3588 (P2, not yet implemented)
+#   uv sync --extra onnx     # x86-64 / ARM64 server, CPU only
 [project.optional-dependencies]
 hailo = ["hailort"]
 # Jetson: the `tensorrt` python module ships with JetPack in
@@ -31,6 +32,8 @@ jetson = ["cuda-python>=12.0,<13.0"]
 # it pulls torch + tensorflow (~2 GB) and is a dev-machine-only conversion
 # tool. Conversion happens via tools/build_rknn.py on an x86 Linux host.
 rknn = ["rknn-toolkit-lite2>=2.3.0"]
+# Ordinary x86-64 / ARM64 servers without an accelerator.
+onnx = ["onnxruntime==1.24.3"]
 
 [tool.uv.sources]
 hailort = { path = "hailort-4.21.0-cp311-cp311-linux_aarch64.whl" }

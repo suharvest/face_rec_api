@@ -1,0 +1,58 @@
+# CPU image of the unmanned-store-access face service, for ordinary x86-64 and
+# ARM64 servers without an accelerator.
+#
+# - Same ONNX files, MODEL_TAG, port and /models layout as Dockerfile.jetson-usa,
+#   but ONNX Runtime executes the files directly, so there is no engine build.
+# - No weights in the image (InsightFace weights are non-commercial). Mount them
+#   at /models; the entrypoint refuses files that MODEL_TAG does not stand for.
+FROM python:3.11-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libglib2.0-0 \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+RUN pip3 install --no-cache-dir \
+        "fastapi==0.104.1" \
+        "uvicorn[standard]==0.24.0.post1" \
+        "pydantic==2.5.0" \
+        "numpy==1.26.4" \
+        "opencv-python-headless==4.10.0.84" \
+        "Pillow==10.4.0" \
+        "python-multipart==0.0.9" \
+        "onnxruntime==1.24.3"
+
+COPY src ./src
+COPY scripts/build_engine.py ./scripts/build_engine.py
+COPY docker/usa-entrypoint.sh /usr/local/bin/usa-entrypoint.sh
+RUN chmod +x /usr/local/bin/usa-entrypoint.sh \
+    && mkdir -p /models/onnx /photos /data
+
+ENV FACE_BACKEND=onnx \
+    MODELS_PATH=/models \
+    MODEL_TAG=insightface:scrfd500m+mbf512@onnx-fp32 \
+    FACE_DETECTION_MODEL=/models/onnx/scrfd_500m.onnx \
+    FACE_RECOGNITION_MODEL=/models/onnx/arcface_mobilefacenet.onnx \
+    FACE_LIVENESS_MODEL=/models/onnx/liveness_minifasnet.onnx \
+    ENGINE_BOOTSTRAP=check \
+    MIGRATE_LEGACY_EMBEDDINGS=false \
+    PHOTOS_FOLDER=/photos \
+    EMBEDDINGS_JSON=/data/embeddings.json \
+    GALLERY_DIR=/data/gallery \
+    PYTHONPATH=/app/src \
+    HOST=0.0.0.0 \
+    PORT=8080
+
+EXPOSE 8080
+
+ENTRYPOINT ["/usr/local/bin/usa-entrypoint.sh"]
+
+CMD ["python3", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080", "--app-dir", "/app/src"]
