@@ -66,7 +66,7 @@ source .venv/bin/activate
 uv run scripts/batch_process.py
 ```
 
-This creates `data/embeddings.json` with face embeddings for all photos.
+This creates `data/gallery/<model_tag>.json` with face embeddings for all photos.
 
 ### 3. Start API Service
 
@@ -80,7 +80,7 @@ PYTHONPATH=src python src/app.py
 
 The service will:
 - Load Hailo models (2-3s)
-- Load `embeddings.json` into memory
+- Load the face gallery (`data/gallery/`) into memory
 - Start API server on `http://localhost:8001`
 
 ### 4. Recognize Faces
@@ -117,8 +117,10 @@ Full interactive docs at `http://localhost:8001/docs` (Swagger UI).
 | `POST` | `/enroll` | Register a new person | `embedding_saved` |
 | `POST` | `/reload` | Hot-reload `photos/` → embeddings | `loaded`, `reload_time_ms` |
 | `DELETE` | `/remove/{name}` | Delete a user | `embeddings_saved` |
-| `GET` | `/list` | List enrolled users | `users`, `count` |
+| `GET` | `/list` | List enrolled users | `users`, `count`, `model_tag`, `namespaces` |
 | `POST` | `/detect_and_embed` | Debug: raw faces + embeddings | `faces[].bbox`, `faces[].embedding` |
+| `POST` | `/match` | Match a client-supplied embedding | `name`, `score`, `threshold`, `candidates` |
+| `POST` | `/enroll_embedding` | Enroll from embeddings (no image) | `name`, `samples`, `total_users` |
 
 **Quick examples:**
 
@@ -142,6 +144,75 @@ curl -X POST http://localhost:8001/enroll \
   -d '{"name":"alice","image_base64":"'$(base64 -w0 alice.jpg)'"}'
 ```
 
+### Embedding-only clients: `/match` and `/enroll_embedding`
+
+Devices that run detection and ArcFace on-chip (a Himax WE2 firmware bridged
+through an ESP32/SBC, for example) never upload images. They send the embedding
+and let this service own the gallery.
+
+Embeddings are not comparable across models — an ArcFace template from the
+Hailo build scored against a WE2 template gives cosine ≈ 0. The gallery is
+therefore split into **namespaces, one per `model_tag`**, each persisted as
+`data/gallery/<model_tag>.json` (`:`, `+`, `@` replaced by `_`):
+
+```json
+{"_meta": {"format": 2, "model_tag": "we2:scrfd500m+mbf128@qat-distill-v2",
+           "dim": 128, "threshold": 0.30, "updated": "2026-09-05T00:00:00+00:00"},
+ "users": {"alice": {"emb": [/* dim floats */], "n": 3, "ts": "..."}}}
+```
+
+Namespaces are declared up front via `GALLERY_NAMESPACES` (see
+[Configuration](#configuration)) — an unregistered `model_tag` returns `400`
+rather than silently creating an empty gallery. The running backend's own
+`model_tag` (dim 512, `SIMILARITY_THRESHOLD`) is always registered, and it is
+the namespace `/recognize`, `/enroll`, `/reload`, `/remove` and `/list` use.
+
+`POST /enroll_embedding` — each sample is L2-normalized, averaged, then
+re-normalized into one template per person:
+
+```bash
+curl -X POST http://localhost:8001/enroll_embedding \
+  -H 'Content-Type: application/json' \
+  -d '{"model_tag":"we2:scrfd500m+mbf128@qat-distill-v2",
+       "name":"alice",
+       "embeddings":[[0.01,0.02,"..."],[0.03,0.01,"..."]]}'
+# -> {"name":"alice","model_tag":"we2:...","samples":2,"total_users":1}
+```
+
+`POST /match` — cosine scan of one namespace. `score` is the best cosine even
+when it falls below `threshold`, so near-misses can be logged. `embedding_b64`
+takes base64 of float32 little-endian bytes, the same encoding `/infer` emits:
+
+```bash
+curl -X POST http://localhost:8001/match \
+  -H 'Content-Type: application/json' \
+  -d '{"model_tag":"we2:scrfd500m+mbf128@qat-distill-v2",
+       "embedding":[0.01,0.02,"..."], "top_k":3}'
+# -> {"name":"alice","score":0.62,"threshold":0.30,
+#     "model_tag":"we2:...","candidates":[{"name":"alice","score":0.62}, ...]}
+```
+
+Both endpoints return `400` for an unregistered `model_tag`, a wrong embedding
+dimensionality, or an embedding containing NaN/Inf or all zeros. Both are
+covered by `FACE_API_TOKEN` when auth is enabled.
+
+**Upgrading an existing gallery:** if `data/embeddings.json` (v1 format,
+`{name: [512 floats], "_metadata": {...}}`) exists on startup and the running
+backend has no v2 file yet, it is converted into that backend's namespace and
+the old file is renamed to `embeddings.json.migrated`.
+
+**Re-enroll everyone after the upgrade** (`POST /reload` re-processes `photos/`,
+or call `/enroll` again). The names survive, but the SCRFD anchor fix that came
+with `arcface_mbf_v2` changes face alignment, so templates enrolled by an earlier
+version score lower against new captures. In a small check on two faces, templates
+enrolled from close-up photos scored 0.69-0.87 instead of 0.94-1.00 after
+re-enrolling; templates enrolled from small faces can fall below the threshold.
+Clients that store embeddings returned by `/infer` have to refresh them too.
+
+In containers, keep `GALLERY_DIR` on the `/data` mount. The images built from
+`Dockerfile.jetson`, `Dockerfile.jetson-usa`, `Dockerfile.hailo` and
+`Dockerfile.rknn` set it to `/data/gallery`.
+
 ## Configuration
 
 All configuration is via environment variables. See `src/config.py` for details.
@@ -151,7 +222,12 @@ All configuration is via environment variables. See `src/config.py` for details.
 ```bash
 # Folders
 export PHOTOS_FOLDER=./photos
-export EMBEDDINGS_JSON=./data/embeddings.json
+export EMBEDDINGS_JSON=./data/embeddings.json   # legacy v1 file, migrated on startup
+export GALLERY_DIR=./data/gallery               # one v2 JSON per model_tag
+
+# Extra gallery namespaces for embedding-only clients (JSON object).
+# The running backend's own model_tag is always registered on top of this.
+export GALLERY_NAMESPACES='{"we2:scrfd500m+mbf128@qat-distill-v2":{"dim":128,"threshold":0.30}}'
 
 # Recognition settings
 export SIMILARITY_THRESHOLD=0.5  # 0-1, higher = stricter matching
@@ -236,7 +312,7 @@ python scripts/batch_process.py
          │ [Batch Process or /reload]
          ▼
 ┌──────────────────┐
-│ embeddings.json  │  Persistent storage
+│ data/gallery/    │  Persistent storage
 │ {                │
 │   "john": [...], │
 │   "jane": [...]  │
@@ -541,6 +617,43 @@ is expected to be ~30-40 % faster.
 Same command; optionally add `-e RKNN_CORE_MASK=0_1_2` to use all three cores
 (default `AUTO` already picks the right core layout per SoC).
 
+### Door-access variant (`Dockerfile.rknn-usa`)
+
+Source of the published image
+`sensecraft-missionpack.seeed.cn/solution/usa-face-rec-rknn:0.1.0` (linux/arm64),
+for RK3576 and RK3588. It differs from `Dockerfile.rknn` in three ways: port 8080,
+no weights and no `rknn-toolkit-lite2` in the image, and liveness enabled.
+
+```bash
+docker build -t usa-face-rec-rknn:local -f Dockerfile.rknn-usa .
+
+docker run -d --name face-rec \
+    --privileged \
+    -v /usr/lib/librknnrt.so:/usr/lib/librknnrt.so:ro \
+    -v /proc/device-tree/compatible:/proc/device-tree/compatible:ro \
+    -v $(pwd)/rknnsite:/rknnsite:ro \
+    -v $(pwd)/models/rknn:/models:ro \
+    -v $(pwd)/photos:/photos \
+    -v $(pwd)/data:/data \
+    -e GALLERY_DIR=/data/gallery \
+    -p 8080:8080 \
+    usa-face-rec-rknn:local
+```
+
+- `rknnsite/` holds the Python 3.11 `rknnlite` package and its dependencies, for
+  example `pip install --target rknnsite --no-deps rknn-toolkit-lite2 psutil ruamel.yaml`.
+- Pass `GALLERY_DIR=/data/gallery` as shown. This image does not set it, and
+  without it enrolled faces are lost when the container is recreated.
+- `/models` needs `scrfd_10g.rknn`, `arcface_mobilefacenet.rknn` and, for
+  anti-spoofing, `liveness_minifasnet.rknn`. These are file names only: set
+  `MODEL_TAG` to describe the models you mounted. The image default is
+  `insightface:scrfd500m+mbf512@onnx-fp32`.
+- `liveness_minifasnet.rknn` takes an 80x80 BGR uint8 NHWC crop (mean 0, std 1)
+  and returns raw logits. `tools/build_rknn.py` does not build it; export the ONNX
+  with `tools/export_liveness_onnx.py` and convert it with `rknn-toolkit2`. Check
+  `liveness_loaded` in the startup log: without the file the service runs with no
+  anti-spoofing.
+
 ### Running Without Docker
 
 ```bash
@@ -560,7 +673,16 @@ with per-backend acceleration via [HailoRT](https://hailo.ai/),
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+The code is MIT — see [LICENSE](LICENSE).
+
+**Model weights are licensed separately.** The pretrained SCRFD and ArcFace
+weights from [InsightFace](https://github.com/deepinsight/insightface#license)
+are released for **non-commercial research use only**, and converted `.onnx`,
+`.engine`, `.rknn` and `.hef` files keep that restriction. For commercial use,
+obtain a licence from InsightFace or use your own models. The MiniFASNet liveness
+model comes from
+[Silent-Face-Anti-Spoofing](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing)
+(Apache-2.0). `tools/download_insightface.sh` downloads the InsightFace files.
 
 ## Support
 

@@ -37,11 +37,53 @@ FACE_RECOGNITION_MODEL = os.getenv(
 
 # Model tag (overridable). Backends also expose their own default tag.
 _DEFAULT_MODEL_TAGS = {
-    "hailo": "hailo:scrfd10g+arcface_mbf_v1",
-    "jetson": "jetson:scrfd10g+arcface_mbf_v1",
-    "rknn": "rknn:scrfd10g+arcface_mbf_v1",
+    "hailo": "hailo:scrfd10g+arcface_mbf_v2",
+    "jetson": "jetson:scrfd10g+arcface_mbf_v2",
+    "rknn": "rknn:scrfd10g+arcface_mbf_v2",
 }
 MODEL_TAG = os.getenv("MODEL_TAG", _DEFAULT_MODEL_TAGS.get(FACE_BACKEND, "unknown"))
+
+# --- Face gallery v2 (per-model_tag namespaces) ---
+# One JSON file per model_tag under GALLERY_DIR. Embeddings from different
+# models are not comparable, so namespaces never mix.
+GALLERY_DIR = os.getenv("GALLERY_DIR", str(BASE_DIR / "data" / "gallery"))
+
+# Extra namespaces for clients that only produce embeddings (e.g. a Himax WE2
+# firmware bridged through an ESP32/SBC). JSON object:
+#   GALLERY_NAMESPACES='{"we2:scrfd500m+mbf128@qat-distill-v2":
+#                        {"dim":128,"threshold":0.30}}'
+# The running backend's own model_tag is always registered on top of this.
+def _parse_gallery_namespaces(raw: str) -> dict:
+    raw = (raw or "").strip()
+    if not raw:
+        return {}
+    import json as _json
+    import logging as _logging
+    log = _logging.getLogger(__name__)
+    try:
+        parsed = _json.loads(raw)
+    except ValueError as exc:
+        log.warning("Invalid GALLERY_NAMESPACES JSON (%s) — ignoring", exc)
+        return {}
+    if not isinstance(parsed, dict):
+        log.warning("GALLERY_NAMESPACES must be a JSON object — ignoring")
+        return {}
+    out = {}
+    for tag, spec in parsed.items():
+        if not isinstance(spec, dict):
+            log.warning("GALLERY_NAMESPACES[%r] must be an object — skipping", tag)
+            continue
+        try:
+            out[str(tag)] = {
+                "dim": int(spec.get("dim", 512)),
+                "threshold": float(spec.get("threshold", 0.4)),
+            }
+        except (TypeError, ValueError) as exc:
+            log.warning("GALLERY_NAMESPACES[%r] invalid (%s) — skipping", tag, exc)
+    return out
+
+
+GALLERY_NAMESPACES = _parse_gallery_namespaces(os.getenv("GALLERY_NAMESPACES", ""))
 
 # --- Liveness (passive anti-spoofing, MiniFASNet) ---
 # Model file convention: models/<backend>/liveness_minifasnet.<ext>

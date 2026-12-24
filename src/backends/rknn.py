@@ -27,6 +27,7 @@ Important platform notes:
 """
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import threading
@@ -35,6 +36,8 @@ from typing import Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+import config
+import liveness as liveness_util
 from .base import FaceBackend, FaceBackendError
 
 logger = logging.getLogger(__name__)
@@ -62,6 +65,8 @@ _DET_INPUT_H = 640
 _DET_INPUT_W = 640
 _EMB_INPUT_H = 112
 _EMB_INPUT_W = 112
+_LIV_INPUT_H = liveness_util.LIVENESS_INPUT_SIZE
+_LIV_INPUT_W = liveness_util.LIVENESS_INPUT_SIZE
 
 
 def _resolve_core_mask() -> int:
@@ -151,7 +156,7 @@ class RKNNBackend(FaceBackend):
     """Rockchip RK3576 / RK3588 NPU implementation of :class:`FaceBackend`."""
 
     BACKEND_NAME = "rknn"
-    MODEL_TAG = "rknn:scrfd10g+arcface_mbf_v1"
+    MODEL_TAG = "rknn:scrfd10g+arcface_mbf_v2"
 
     def __init__(self) -> None:
         if not _RKNN_AVAILABLE:
@@ -164,8 +169,10 @@ class RKNNBackend(FaceBackend):
 
         self._detector: Optional[_RKNNModelRunner] = None
         self._embedder: Optional[_RKNNModelRunner] = None
+        self._liveness: Optional[_RKNNModelRunner] = None
         self._det_lock = threading.Lock()
         self._emb_lock = threading.Lock()
+        self._liv_lock = threading.Lock()
         # Maps detector output index -> (stride, kind). Built after the first
         # successful detect_raw call once we know the output shapes.
         self._det_output_map: Dict[int, Tuple[int, str]] = {}
@@ -178,11 +185,6 @@ class RKNNBackend(FaceBackend):
         embedder_path: str,
         liveness_path: Optional[str] = None,
     ) -> None:
-        if liveness_path:
-            logger.warning(
-                "RKNN backend does not support liveness yet (P2); "
-                "ignoring liveness model %s", liveness_path,
-            )
         core_mask = _resolve_core_mask()
         logger.info(
             "Initializing RKNN backend (core_mask=%d, AUTO=%d)",
@@ -193,6 +195,10 @@ class RKNNBackend(FaceBackend):
         self._detector.load(core_mask)
         self._embedder = _RKNNModelRunner("embedder", embedder_path)
         self._embedder.load(core_mask)
+        if liveness_path:
+            self._liveness = _RKNNModelRunner("liveness", liveness_path)
+            self._liveness.load(core_mask)
+        atexit.register(self.close)
 
         # Warm up: 3 dummy infers. The first call after init_runtime() pays for
         # NPU kernel binding / weight upload; without warmup the first /infer
@@ -200,21 +206,24 @@ class RKNNBackend(FaceBackend):
         try:
             dummy_bgr = np.zeros((640, 640, 3), dtype=np.uint8)
             dummy_face = np.zeros((112, 112, 3), dtype=np.uint8)
+            dummy_liv = np.zeros((_LIV_INPUT_H, _LIV_INPUT_W, 3), dtype=np.uint8)
             for _ in range(3):
                 self.detect_raw(dummy_bgr)
                 self.embed_raw(dummy_face)
+                if self._liveness is not None:
+                    self.liveness_raw(dummy_liv)
             logger.info("RKNNBackend warmup complete (3 iterations)")
         except Exception as exc:  # noqa: BLE001
             logger.warning("RKNNBackend warmup failed: %s", exc)
 
-        logger.info("RKNNBackend ready (model_tag=%s)", self.MODEL_TAG)
+        logger.info("RKNNBackend ready (model_tag=%s, liveness=%s)", self.model_tag, self.liveness_loaded)
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
         logger.info("Shutting down RKNNBackend...")
-        for runner in (self._detector, self._embedder):
+        for runner in (self._detector, self._embedder, self._liveness):
             if runner is not None:
                 try:
                     runner.close()
@@ -229,7 +238,11 @@ class RKNNBackend(FaceBackend):
 
     @property
     def model_tag(self) -> str:
-        return self.MODEL_TAG
+        return config.MODEL_TAG or self.MODEL_TAG
+
+    @property
+    def liveness_loaded(self) -> bool:
+        return self._liveness is not None
 
     @property
     def detector_input_hw(self) -> Tuple[int, int]:
@@ -421,8 +434,21 @@ class RKNNBackend(FaceBackend):
         return emb
 
     def liveness_raw(self, face_crop_bgr: np.ndarray) -> float:
-        raise NotImplementedError(
-            "Liveness (MiniFASNet) is not implemented for the RKNN backend "
-            "yet — planned for P2 (build the .rknn with tools/build_rknn.py "
-            "and mirror HailoBackend.liveness_raw)."
-        )
+        """MiniFASNet passive anti-spoofing on an 80x80 BGR uint8 crop.
+
+        The RKNN model is built with mean=[0,0,0], std=[1,1,1], quant_img_RGB2BGR=False,
+        matching Minivision's raw BGR 0-255 input convention.
+        """
+        if self._liveness is None:
+            raise FaceBackendError("Liveness RKNN model not loaded")
+        img = face_crop_bgr
+        if img.shape[:2] != (_LIV_INPUT_H, _LIV_INPUT_W):
+            img = cv2.resize(img, (_LIV_INPUT_W, _LIV_INPUT_H))
+        nhwc = np.ascontiguousarray(np.expand_dims(img, 0))
+        with self._liv_lock:
+            outputs = self._liveness.infer(nhwc, data_format="nhwc")
+        logits = np.asarray(outputs[0], dtype=np.float32).flatten()
+        if logits.size not in (2, 3):
+            raise FaceBackendError(f"Unexpected liveness output size: {logits.size}")
+        probs = liveness_util.softmax(logits)
+        return float(probs[liveness_util.LIVENESS_REAL_INDEX])

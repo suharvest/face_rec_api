@@ -84,6 +84,7 @@ ENV FACE_BACKEND=jetson \
     MODELS_PATH=/models \
     PHOTOS_FOLDER=/photos \
     EMBEDDINGS_JSON=/data/embeddings.json \
+    GALLERY_DIR=/data/gallery \
     PYTHONPATH=/app/src \
     HOST=0.0.0.0 \
     PORT=8001 \

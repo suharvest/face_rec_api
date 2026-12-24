@@ -21,7 +21,13 @@ from pydantic import BaseModel, ConfigDict, Field
 import config
 from face_pipeline import FacePipeline
 from photo_processor import PhotoProcessor
-from vector_store import VectorStore
+from vector_store import (
+    DimensionMismatch,
+    InvalidEmbedding,
+    UnknownNamespace,
+    VectorStore,
+    validate_embedding,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -129,9 +135,68 @@ class RemoveResponse(BaseModel):
     embeddings_saved: bool
 
 
+class NamespaceInfo(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+    model_tag: str
+    dim: int
+    threshold: float
+    users: int
+
+
 class ListResponse(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
     users: list
     count: int
+    model_tag: Optional[str] = Field(
+        None, description="model_tag of the namespace these users belong to"
+    )
+    namespaces: List[NamespaceInfo] = Field(
+        default_factory=list, description="All registered gallery namespaces"
+    )
+
+
+class MatchRequest(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+    model_tag: str = Field(..., description="Namespace to search (must be registered)")
+    embedding: Optional[List[float]] = Field(
+        None, description="Raw embedding as a float list"
+    )
+    embedding_b64: Optional[str] = Field(
+        None,
+        description="base64(float32 little-endian bytes) — same encoding /infer emits",
+    )
+    top_k: int = Field(1, ge=1, le=100, description="Number of candidates to return")
+
+
+class MatchCandidate(BaseModel):
+    name: str
+    score: float
+
+
+class MatchResponse(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+    name: Optional[str] = Field(None, description="Matched name, null below threshold")
+    score: float = Field(..., description="Best cosine similarity, even below threshold")
+    threshold: float
+    model_tag: str
+    candidates: List[MatchCandidate] = Field(default_factory=list)
+
+
+class EnrollEmbeddingRequest(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+    model_tag: str = Field(..., description="Namespace to enroll into")
+    name: str
+    embeddings: List[List[float]] = Field(
+        ..., min_length=1, description="One or more samples; averaged into a template"
+    )
+
+
+class EnrollEmbeddingResponse(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+    name: str
+    model_tag: str
+    samples: int
+    total_users: int
 
 
 class DetectAndEmbedRequest(BaseModel):
@@ -201,14 +266,20 @@ async def startup_event():
         )
         logger.info("Face Pipeline initialized (model_tag=%s)", face_pipeline.backend.model_tag)
 
-        # 2. Vector store
-        logger.info("Step 2/3: Loading embeddings from JSON...")
-        vector_store = VectorStore(config.EMBEDDINGS_JSON)
-        loaded = vector_store.load_from_json()
-        if loaded:
-            logger.info("Loaded %d users from %s", len(vector_store.vectors), config.EMBEDDINGS_JSON)
-        else:
-            logger.warning("No embeddings file found at %s", config.EMBEDDINGS_JSON)
+        # 2. Vector store (multi-namespace gallery v2)
+        logger.info("Step 2/3: Loading gallery namespaces from %s...", config.GALLERY_DIR)
+        vector_store = VectorStore(
+            config.EMBEDDINGS_JSON,
+            gallery_dir=config.GALLERY_DIR,
+            default_model_tag=face_pipeline.backend.model_tag,
+            default_dim=512,
+            default_threshold=config.SIMILARITY_THRESHOLD,
+            namespaces=config.GALLERY_NAMESPACES,
+        )
+        counts = vector_store.load_all()
+        for tag, n in sorted(counts.items()):
+            logger.info("Namespace %s: %d users (%s)", tag, n,
+                        vector_store.get(tag).path)
 
         # 3. Photo processor
         logger.info("Step 3/3: Initializing Photo Processor...")
@@ -277,7 +348,9 @@ async def root():
             "reload": "/reload",
             "remove": "/remove/{name}",
             "list": "/list",
-            "detect_and_embed": "/detect_and_embed"
+            "detect_and_embed": "/detect_and_embed",
+            "match": "/match",
+            "enroll_embedding": "/enroll_embedding"
         }
     }
 
@@ -466,7 +539,12 @@ async def remove(name: str):
 async def list_users():
     try:
         users = vector_store.list_all()
-        return ListResponse(users=sorted(users), count=len(users))
+        return ListResponse(
+            users=sorted(users),
+            count=len(users),
+            model_tag=vector_store.default_model_tag,
+            namespaces=[NamespaceInfo(**ns) for ns in vector_store.describe_namespaces()],
+        )
     except Exception as e:
         logger.error("List error: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -502,6 +580,105 @@ async def detect_and_embed(request: DetectAndEmbedRequest):
             success=False, faces=[], error=str(e),
             processing_time_ms=int((time.time() - start_time) * 1000),
         )
+
+
+def _namespace_or_400(model_tag: str):
+    """Resolve a registered namespace; unknown tags are a client error.
+
+    Namespaces are never created implicitly — a typo in ``model_tag`` would
+    otherwise silently produce an empty gallery that matches nobody.
+    """
+    if vector_store is None:
+        raise HTTPException(status_code=503, detail="Service not initialized")
+    try:
+        return vector_store.get(model_tag)
+    except UnknownNamespace:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"unknown model_tag '{model_tag}'; registered: "
+                f"{sorted(vector_store.namespaces)}"
+            ),
+        ) from None
+
+
+def _decode_embedding_b64(b64: str) -> np.ndarray:
+    """base64(float32 little-endian bytes) -> 1-D float32 array."""
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"invalid embedding_b64: {exc}")
+    if len(raw) % 4 != 0 or not raw:
+        raise HTTPException(
+            status_code=400,
+            detail="embedding_b64 length is not a whole number of float32 values",
+        )
+    return np.frombuffer(raw, dtype="<f4").astype(np.float32)
+
+
+@app.post("/match", response_model=MatchResponse, dependencies=[Depends(require_auth)])
+async def match(request: MatchRequest):
+    """Match a client-supplied embedding against a model_tag's namespace.
+
+    For clients that only produce embeddings (e.g. Himax WE2 firmware bridged
+    through an ESP32/SBC) and never send images to this service.
+    """
+    ns = _namespace_or_400(request.model_tag)
+
+    if (request.embedding is None) == (request.embedding_b64 is None):
+        raise HTTPException(
+            status_code=400,
+            detail="provide exactly one of 'embedding' or 'embedding_b64'",
+        )
+    vec = (
+        _decode_embedding_b64(request.embedding_b64)
+        if request.embedding_b64 is not None
+        else np.asarray(request.embedding, dtype=np.float32)
+    )
+
+    try:
+        validate_embedding(vec, ns.dim)
+        name, score, candidates = ns.match(vec, top_k=request.top_k)
+    except (DimensionMismatch, InvalidEmbedding) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    return MatchResponse(
+        name=name,
+        score=float(score),
+        threshold=ns.threshold,
+        model_tag=ns.model_tag,
+        candidates=[MatchCandidate(**c) for c in candidates],
+    )
+
+
+@app.post(
+    "/enroll_embedding",
+    response_model=EnrollEmbeddingResponse,
+    dependencies=[Depends(require_auth)],
+)
+async def enroll_embedding(request: EnrollEmbeddingRequest):
+    """Enroll one person from pre-computed embeddings (no image upload).
+
+    Each sample is L2-normalized, averaged, then re-normalized into a single
+    template stored under ``name`` in the ``model_tag`` namespace.
+    """
+    ns = _namespace_or_400(request.model_tag)
+    try:
+        result = ns.enroll(request.name, request.embeddings)
+    except (DimensionMismatch, InvalidEmbedding, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    if not ns.save():
+        raise HTTPException(status_code=500, detail="failed to persist gallery")
+
+    logger.info("Enrolled '%s' into %s from %d embedding(s)",
+                result["name"], ns.model_tag, result["n"])
+    return EnrollEmbeddingResponse(
+        name=result["name"],
+        model_tag=ns.model_tag,
+        samples=int(result["n"]),
+        total_users=len(ns),
+    )
 
 
 # --- Main Entry Point ---
